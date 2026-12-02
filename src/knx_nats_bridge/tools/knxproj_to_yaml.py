@@ -302,9 +302,8 @@ def _build_space_paths(spaces: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
 # id: `3 - Büro (E3)`. The leading number orders the tree and changes when
 # spaces are resorted, so it is presentation and goes. The id in brackets
 # stays: it is what makes a room name unique, and a room name alone is not.
-# `Flur` exists on three floors and `Garten` twice, as a building part and
-# as a room inside it. Higher levels carry no id (`1 - Gebäude`), which is
-# how a building part reads apart from a room.
+# `Flur` exists on three floors. Higher levels carry no id (`1 - Gebäude`),
+# which is how a building part reads apart from a room.
 _SPACE_NUMBERING_RE = re.compile(r"^\s*\d+\s*-\s*(.+?)\s*$")
 
 
