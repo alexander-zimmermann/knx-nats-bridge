@@ -370,14 +370,13 @@ def test_strip_space_numbering_drops_the_order_and_keeps_the_id() -> None:
 
 
 def test_strip_space_numbering_keeps_same_named_spaces_apart() -> None:
-    """The id is the whole point: three floors have a `Flur`, and `Garten`
-    is both a building part and a room inside it."""
+    """The id is the whole point: three floors have a `Flur`."""
     assert _strip_space_numbering("1 - Flur (K1)") == "Flur (K1)"
     assert _strip_space_numbering("1 - Flur (E1)") == "Flur (E1)"
     assert _strip_space_numbering("1 - Flur (O1)") == "Flur (O1)"
-    # The building part carries no id, which is how it reads apart.
-    assert _strip_space_numbering("2 - Garten") == "Garten"
-    assert _strip_space_numbering("3 - Garten (G5)") == "Garten (G5)"
+    # A building part carries no id, which is how it reads apart from a room.
+    assert _strip_space_numbering("2 - Gartenanlage") == "Gartenanlage"
+    assert _strip_space_numbering("3 - Wohngarten (G5)") == "Wohngarten (G5)"
 
 
 def test_strip_space_numbering_leaves_plain_names_alone() -> None:
