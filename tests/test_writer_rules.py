@@ -255,6 +255,22 @@ def test_rejects_loop_subject(tmp_path: Path) -> None:
         WriterRules.load(path, reader_subject_prefix="knx")
 
 
+def test_rejects_a_rule_on_the_command_subject(tmp_path: Path) -> None:
+    # A rule there would write on every command, past the command path's checks.
+    path = _write(
+        tmp_path,
+        """
+        mappings:
+          - subject: "knx.command.3.2.174"
+            ga: "3/2/174"
+            dpt: "9.001"
+            payload_path: "$.value"
+        """,
+    )
+    with pytest.raises(ValueError, match="reader prefix"):
+        WriterRules.load(path, reader_subject_prefix="knx")
+
+
 def test_allows_subject_without_reader_prefix_overlap(tmp_path: Path) -> None:
     path = _write(
         tmp_path,

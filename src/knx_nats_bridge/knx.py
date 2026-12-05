@@ -62,7 +62,7 @@ class KnxListener:
         # match_for_outgoing=True: most IP-Interfaces in tunneling mode don't
         # echo a tunnel's own writes back as L_Data.ind, so the bridge would
         # never see its own writes without this. xknx fires the callback
-        # locally before the telegram leaves.
+        # locally, once the interface has confirmed the telegram (L_Data.con).
         self._xknx.telegram_queue.register_telegram_received_cb(
             self._on_telegram, match_for_outgoing=True
         )

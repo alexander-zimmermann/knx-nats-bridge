@@ -1,4 +1,4 @@
-"""NATS-to-KNX writer: subscribe to mapped subjects, decode payloads, write to the bus."""
+"""NATS-to-KNX writer: mapped subjects by rule, and write commands checked against the catalog."""
 
 from __future__ import annotations
 
@@ -20,12 +20,14 @@ from nats_bridge_core import connect, tracing
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from xknx import XKNX
+from xknx.core import XknxConnectionState
 from xknx.dpt import DPTArray, DPTBase, DPTBinary
 from xknx.telegram import Telegram
 from xknx.telegram.address import GroupAddress
 from xknx.telegram.apci import GroupValueRead, GroupValueResponse, GroupValueWrite
 
 from .config import Settings
+from .mapping import GroupAddressMapping
 from .metrics import Metrics
 from .writer_rules import WriterRule, WriterRules, extract_value
 
@@ -42,11 +44,15 @@ class Writer:
         self,
         settings: Settings,
         rules: WriterRules,
+        catalog: GroupAddressMapping,
         xknx: XKNX,
         metrics: Metrics,
     ) -> None:
         self._settings = settings
         self._rules = rules
+        self._catalog = catalog
+        # Write commands arrive on <prefix>.command.<a>.<b>.<c>.
+        self._command_prefix = f"{settings.nats_subject_prefix}.command."
         self._xknx = xknx
         self._metrics = metrics
         self._nc: NatsClient | None = None
@@ -67,15 +73,7 @@ class Writer:
     def is_connected(self) -> bool:
         return bool(self._nc and self._nc.is_connected)
 
-    @property
-    def has_rules(self) -> bool:
-        return len(self._rules) > 0
-
     async def start(self) -> None:
-        if not self.has_rules:
-            logger.info("writer enabled but rules table is empty — idle")
-            return
-
         self._nc = await connect(
             self._settings.nats_servers_list,
             name="knx-nats-bridge writer",
@@ -100,6 +98,13 @@ class Writer:
             sub = await self._nc.subscribe(subject, cb=self._on_message)
             self._subs.append(sub)
             logger.info("writer subscribed: %s", subject)
+
+        # Core subscription without a queue group: a command is a request this
+        # one bridge answers. The subscribe permission is the switch. Three
+        # tokens, like the telegram subjects: no other address shape arrives.
+        command_subject = self._command_prefix + "*.*.*"
+        self._subs.append(await self._nc.subscribe(command_subject, cb=self._on_command))
+        logger.info("writer subscribed: %s", command_subject)
 
         if self._settings.bridge_read_responder_enabled:
             # Answer GroupValueRead for the GAs we write. Filter to those GAs so
@@ -226,6 +231,57 @@ class Writer:
             raw_value,
         )
         return "ok"
+
+    async def _on_command(self, msg: Msg) -> None:
+        """Answer one write command: accepted with its telegram queued, or rejected.
+
+        A command never passes through the rules: no responder entry, no
+        last-written cache, no deadband. It shares only the telegram queue.
+        """
+        ga = msg.subject.removeprefix(self._command_prefix).replace(".", "/")
+        # Joins the trace the requester put into the NATS headers.
+        with (
+            tracing.consumer_span(msg),
+            _tracer.start_as_current_span(f"knx command {ga}", attributes={"knx.ga": ga}) as span,
+        ):
+            checked = self._check_command(ga, msg.data)
+            reply: dict[str, str]
+            if isinstance(checked, Telegram):
+                await self._xknx.telegrams.put(checked)
+                reply = {"outcome": "accepted"}
+                logger.info("command accepted: ga=%s", ga)
+            else:
+                reply = {"outcome": "rejected", "reason": checked}
+                span.set_attribute("knx.reason", checked)
+                span.set_status(StatusCode.ERROR, checked)
+                logger.warning("command rejected: ga=%s reason=%s", ga, checked)
+            span.set_attribute("knx.outcome", reply["outcome"])
+            self._metrics.knx_commands.labels(outcome=reply["outcome"]).inc()
+            await msg.respond(json.dumps(reply).encode())
+
+    def _check_command(self, ga: str, data: bytes) -> Telegram | str:
+        """The telegram a write command asks for, or the reason it is rejected."""
+        try:
+            payload = json.loads(data)
+            value, dpt = payload["value"], payload["dpt"]
+        except ValueError, TypeError, KeyError:
+            return "bad_payload"
+        entry = self._catalog.get(ga)
+        if entry is None:
+            return "unknown_ga"
+        if not entry.writable:
+            return "not_writable"
+        if dpt != entry.dpt:
+            return "dpt_mismatch"
+        # xknx drops outgoing telegrams while the tunnel is down.
+        if self._xknx.connection_manager.state != XknxConnectionState.CONNECTED:
+            return "tunnel_down"
+        try:
+            # No truthy coercion as for the rules: the value must fit its DPT.
+            encoded = _transcoder(entry.dpt).to_knx(value)
+        except Exception:
+            return "dpt_encode"
+        return Telegram(destination_address=GroupAddress(ga), payload=GroupValueWrite(encoded))
 
     def _on_read_request(self, telegram: Telegram) -> None:
         """Answer a GroupValueRead for a written GA with the last value put on the bus.
@@ -371,11 +427,16 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _encode_for_dpt(value: Any, dpt: str) -> DPTArray | DPTBinary:
-    """Encode a Python value to a DPTArray/DPTBinary payload for the given DPT."""
+def _transcoder(dpt: str) -> type[DPTBase]:
     transcoder = DPTBase.parse_transcoder(dpt)
     if transcoder is None:
         raise ValueError(f"unknown DPT {dpt!r}")
+    return transcoder
+
+
+def _encode_for_dpt(value: Any, dpt: str) -> DPTArray | DPTBinary:
+    """Encode a Python value to a DPTArray/DPTBinary payload for the given DPT."""
+    transcoder = _transcoder(dpt)
     # DPT main 1.xxx is 1-bit boolean; xknx accepts bool/int. Anything truthy
     # becomes 1 to keep mappings tolerant ($.score returning 0/100 both work).
     main = int(dpt.split(".", 1)[0])

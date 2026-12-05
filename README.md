@@ -241,6 +241,50 @@ serves the writer's last-written value instead.
 Answered reads increment `knx_read_responses_total{ga,outcome}`
 (`ok` | `no_value` | `error`).
 
+## Write commands (NATS request → KNX)
+
+With the writer enabled, the bridge also answers write commands: one core NATS
+request per write on `<prefix>.command.<a>.<b>.<c>`, the group address taken
+from the subject.
+
+```sh
+nats request knx.command.3.2.174 '{"value": 21.5, "dpt": "9.001"}'
+# {"outcome": "accepted"}
+```
+
+The bridge checks every command against its own catalog before anything is
+encoded, and answers `{"outcome": "rejected", "reason": "<reason>"}` on the
+first check that fails:
+
+| Reason         | Meaning                                                             |
+| -------------- | ------------------------------------------------------------------- |
+| `bad_payload`  | not a JSON object with `value` and `dpt`                            |
+| `unknown_ga`   | the address is not in the catalog                                   |
+| `not_writable` | the catalog entry is not `writable: true`                           |
+| `dpt_mismatch` | the payload's `dpt` differs from the catalog's                      |
+| `tunnel_down`  | the KNX tunnel is disconnected, the telegram would be dropped       |
+| `dpt_encode`   | the value does not encode for the DPT (no truthy coercion to 1.xxx) |
+
+- **Accepted means queued**, not on the bus. The confirmation is the bridge's
+  own event on `<prefix>.<a>.<b>.<c>` with `source` `0.0.0`, published once the
+  KNX/IP interface has confirmed the telegram.
+- **No rules involved** — a command registers nothing with the read responder
+  and touches neither the last-written cache nor the deadband. It shares only
+  the telegram queue and `KNX_RATE_LIMIT`.
+- **The switch is the NATS permission.** The bridge subscribes
+  `<prefix>.command.*.*.*` on core NATS, without a queue group; without the
+  subscribe permission no command arrives. A rule subject under
+  `<prefix>.command.` is refused at load time like any subject under the prefix.
+- **Three tokens everywhere.** Grant the requester publish on
+  `<prefix>.command.*.*.*`, not `<prefix>.command.>`: a subject with another
+  address shape, such as `knx.command.3.2`, then cannot be sent at all.
+- **Keep the subject out of JetStream.** A stream that captures it answers the
+  request with its publish ack before the bridge does, and replays nothing
+  useful: a command sent while the bridge is down gets "no responders".
+- **Tracing** — the command joins the trace in the request's headers.
+
+Commands increment `knx_commands_total{outcome}` (`accepted` | `rejected`).
+
 ## JetStream expectations
 
 The bridge publishes with `js.publish()` (synchronous ack, not fire-and-forget)
@@ -252,7 +296,7 @@ Suggested stream config (create with the NATS CLI):
 
 ```sh
 nats stream add KNX \
-  --subjects 'knx.>' \
+  --subjects 'knx.*.*.*' \
   --storage file \
   --retention limits \
   --max-age 7d \
@@ -260,6 +304,8 @@ nats stream add KNX \
   --defaults
 ```
 
+`knx.*.*.*` rather than `knx.>` keeps the command subject (five tokens) out of
+the stream.
 Retention and storage size depend on your consumer patterns.
 
 ## Metrics
@@ -278,6 +324,7 @@ Exposed on `http://<pod>:${METRICS_PORT}/metrics`:
 - `knx_writes_total{subject,ga,outcome}` — counter, writer-path bus writes (`ok` | `error` | `suppressed`)
 - `knx_write_errors_total{reason}` — counter, reasons: `bad_json`, `payload_path`, `dpt_encode`, `bus`
 - `knx_write_duration_seconds` — histogram, NATS message receipt to bus `put()`
+- `knx_commands_total{outcome}` — counter, write commands answered (`accepted` | `rejected`)
 
 `GET /healthz` returns 200 when KNX tunnel, NATS client, and JetStream stream
 are all reachable. No "silence-based" health gate — a quiet bus is not a

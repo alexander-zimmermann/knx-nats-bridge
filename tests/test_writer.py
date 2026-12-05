@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,11 +11,13 @@ from nats.errors import TimeoutError as NATSTimeoutError
 from nats.js.errors import NotFoundError
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from xknx.core import XknxConnectionState
 from xknx.dpt import DPT2ByteFloat, DPTBinary
 from xknx.telegram import Telegram
 from xknx.telegram.address import GroupAddress
 from xknx.telegram.apci import GroupValueRead, GroupValueResponse, GroupValueWrite
 
+from knx_nats_bridge.mapping import GroupAddressMapping
 from knx_nats_bridge.metrics import Metrics
 from knx_nats_bridge.writer import Writer, _encode_for_dpt
 from knx_nats_bridge.writer_rules import WriterRule, WriterRules
@@ -31,8 +35,14 @@ class FakeTelegramQueue:
 
 
 @dataclass
+class FakeConnectionManager:
+    state: XknxConnectionState = XknxConnectionState.CONNECTED
+
+
+@dataclass
 class FakeXknx:
     telegrams: FakeTelegramQueue
+    connection_manager: FakeConnectionManager = field(default_factory=FakeConnectionManager)
 
 
 @dataclass
@@ -40,14 +50,26 @@ class FakeMsg:
     subject: str
     data: bytes
     headers: dict[str, str] | None = None
+    replies: list[bytes] = field(default_factory=list)
+
+    async def respond(self, data: bytes) -> None:
+        self.replies.append(data)
 
 
-def _writer(mappings: list[WriterRule]) -> tuple[Writer, FakeXknx, Metrics]:
-    settings: Any = object()  # _on_message and _apply don't touch settings
+def _writer(
+    mappings: list[WriterRule], catalog: GroupAddressMapping | None = None
+) -> tuple[Writer, FakeXknx, Metrics]:
+    settings: Any = SimpleNamespace(nats_subject_prefix="knx")
     metrics = Metrics()
     xknx = FakeXknx(telegrams=FakeTelegramQueue())
     table = WriterRules(mappings)
-    writer = Writer(settings, table, xknx, metrics)  # type: ignore[arg-type]
+    writer = Writer(
+        settings,
+        table,
+        catalog or GroupAddressMapping({}),
+        xknx,  # type: ignore[arg-type]
+        metrics,
+    )
     return writer, xknx, metrics
 
 
@@ -516,3 +538,204 @@ async def test_write_span_records_the_error_outcome(spans: InMemorySpanExporter)
     assert write.attributes is not None
     assert write.attributes["knx.outcome"] == "payload_path"
     assert write.status.status_code is StatusCode.ERROR
+
+
+# --- command path (NATS request -> KNX) -----------------------------------
+
+_CATALOG = """
+"3/2/174": { name: "Büro Sollwert", dpt: "9.001", writable: true }
+"3/2/62": { name: "Büro Spots", dpt: "1.001", writable: true }
+"3/2/175": { name: "Büro Sollwert-Status", dpt: "9.001" }
+"15/4/0": { name: "PV Leistung", dpt: "14.056", writable: true }
+"""
+
+
+def _catalog(tmp_path: Path) -> GroupAddressMapping:
+    path = tmp_path / "ga-catalog.yaml"
+    path.write_text(_CATALOG, encoding="utf-8")
+    return GroupAddressMapping.load(path)
+
+
+async def _command(writer: Writer, ga: str, payload: Any, **kwargs: Any) -> dict[str, Any]:
+    """Send one write command; returns the single reply."""
+    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    msg = FakeMsg("knx.command." + ga.replace("/", "."), data, **kwargs)
+    await writer._on_command(msg)  # type: ignore[arg-type]
+    [reply] = msg.replies
+    return json.loads(reply)  # type: ignore[no-any-return]
+
+
+def _commands(metrics: Metrics, outcome: str) -> float:
+    return metrics.knx_commands.labels(outcome=outcome)._value.get()
+
+
+@pytest.mark.asyncio
+async def test_command_accepted_puts_exactly_one_telegram_on_the_queue(tmp_path: Path) -> None:
+    writer, xknx, metrics = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, "3/2/174", {"value": 21.5, "dpt": "9.001"})
+
+    assert reply == {"outcome": "accepted"}
+    [telegram] = xknx.telegrams.sent
+    assert str(telegram.destination_address) == "3/2/174"
+    assert isinstance(telegram.payload, GroupValueWrite)
+    assert DPT2ByteFloat.from_knx(telegram.payload.value) == pytest.approx(21.5, abs=0.1)
+    assert _commands(metrics, "accepted") == 1
+    assert _commands(metrics, "rejected") == 0
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"not-json",
+        b"",
+        b"[21.5]",
+        json.dumps({"value": 21.5}).encode(),
+        json.dumps({"dpt": "9.001"}).encode(),
+    ],
+)
+@pytest.mark.asyncio
+async def test_command_rejects_a_bad_payload(tmp_path: Path, data: bytes) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, "3/2/174", data)
+
+    assert reply == {"outcome": "rejected", "reason": "bad_payload"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_command_rejects_an_address_the_catalog_does_not_know(tmp_path: Path) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, "9/9/9", {"value": 21.5, "dpt": "9.001"})
+
+    assert reply == {"outcome": "rejected", "reason": "unknown_ga"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_command_rejects_an_address_that_is_not_writable(tmp_path: Path) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, "3/2/175", {"value": 21.5, "dpt": "9.001"})
+
+    assert reply == {"outcome": "rejected", "reason": "not_writable"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_command_rejects_a_dpt_that_differs_from_the_catalog(tmp_path: Path) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, "3/2/174", {"value": 21.5, "dpt": "9.002"})
+
+    assert reply == {"outcome": "rejected", "reason": "dpt_mismatch"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_command_rejects_while_the_tunnel_is_down(tmp_path: Path) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+    xknx.connection_manager.state = XknxConnectionState.DISCONNECTED
+
+    reply = await _command(writer, "3/2/174", {"value": 21.5, "dpt": "9.001"})
+
+    assert reply == {"outcome": "rejected", "reason": "tunnel_down"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.parametrize(
+    ("ga", "dpt", "value"),
+    [("3/2/174", "9.001", "warm"), ("3/2/174", "9.001", None), ("3/2/62", "1.001", "nonempty")],
+)
+@pytest.mark.asyncio
+async def test_command_rejects_a_value_that_does_not_encode(
+    tmp_path: Path, ga: str, dpt: str, value: Any
+) -> None:
+    writer, xknx, _ = _writer([], _catalog(tmp_path))
+
+    reply = await _command(writer, ga, {"value": value, "dpt": dpt})
+
+    assert reply == {"outcome": "rejected", "reason": "dpt_encode"}
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_commands_are_counted_by_outcome(tmp_path: Path) -> None:
+    writer, _, metrics = _writer([], _catalog(tmp_path))
+
+    await _command(writer, "3/2/174", {"value": 21.5, "dpt": "9.001"})
+    await _command(writer, "3/2/175", {"value": 21.5, "dpt": "9.001"})
+    await _command(writer, "9/9/9", {"value": 21.5, "dpt": "9.001"})
+
+    assert _commands(metrics, "accepted") == 1
+    assert _commands(metrics, "rejected") == 2
+
+
+@pytest.mark.asyncio
+async def test_command_leaves_responder_cache_and_deadband_untouched(tmp_path: Path) -> None:
+    rule = WriterRule("solaredge-1.powerflow", "15/4/0", "14.056", "$.v", min_delta=50)
+    writer, xknx, metrics = _writer([rule], _catalog(tmp_path))
+    await _feed(writer, "solaredge-1.powerflow", 1000)
+    xknx.telegrams.sent.clear()
+
+    # On the rule's own address: the deadband neither suppresses the command
+    # nor moves its baseline.
+    assert (await _command(writer, "15/4/0", {"value": 1000, "dpt": "14.056"}))["outcome"] == (
+        "accepted"
+    )
+    assert (await _command(writer, "15/4/0", {"value": 5000, "dpt": "14.056"}))["outcome"] == (
+        "accepted"
+    )
+    assert len(xknx.telegrams.sent) == 2
+    assert writer._last_written == {"15/4/0": 1000}
+    await _feed(writer, "solaredge-1.powerflow", 1030)
+    assert _suppressed(metrics, "solaredge-1.powerflow", "15/4/0") == 1
+
+    # On a foreign address: no cache entry, no responder entry, no answer to a read.
+    xknx.telegrams.sent.clear()
+    await _command(writer, "3/2/174", {"value": 21.5, "dpt": "9.001"})
+    assert writer._last_written == {"15/4/0": 1000}
+    assert list(writer._rule_by_ga) == ["15/4/0"]
+    xknx.telegrams.sent.clear()
+    writer._on_read_request(_read("3/2/174"))
+    assert xknx.telegrams.sent == []
+
+
+@pytest.mark.asyncio
+async def test_command_runs_in_a_consumer_span_joined_to_the_message_trace(
+    tmp_path: Path, spans: InMemorySpanExporter
+) -> None:
+    writer, _, _ = _writer([], _catalog(tmp_path))
+
+    await _command(
+        writer,
+        "3/2/174",
+        {"value": 21.5, "dpt": "9.001"},
+        headers={"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"},
+    )
+
+    by_name = {s.name: s for s in spans.get_finished_spans()}
+    process = by_name["process knx.command.3.2.174"]
+    assert process.context.trace_id == 0x0AF7651916CD43DD8448EB211C80319C
+    assert process.parent is not None and process.parent.span_id == 0xB7AD6B7169203331
+    command = by_name["knx command 3/2/174"]
+    assert command.parent is not None and command.parent.span_id == process.context.span_id
+    assert command.attributes is not None
+    assert command.attributes["knx.outcome"] == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_command_span_records_the_rejection(
+    tmp_path: Path, spans: InMemorySpanExporter
+) -> None:
+    writer, _, _ = _writer([], _catalog(tmp_path))
+
+    await _command(writer, "3/2/175", {"value": 21.5, "dpt": "9.001"})
+
+    command = next(s for s in spans.get_finished_spans() if s.name == "knx command 3/2/175")
+    assert command.attributes is not None
+    assert command.attributes["knx.outcome"] == "rejected"
+    assert command.attributes["knx.reason"] == "not_writable"
+    assert command.status.status_code is StatusCode.ERROR

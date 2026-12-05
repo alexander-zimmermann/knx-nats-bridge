@@ -64,7 +64,7 @@ async def _amain() -> int:
     def is_healthy() -> bool:
         if not (publisher.is_connected and listener.connected):
             return False
-        if writer is not None and writer.has_rules and not writer.is_connected:
+        if writer is not None and not writer.is_connected:
             return False
         return logger_watchdog_ok(time.monotonic())
 
@@ -82,7 +82,7 @@ async def _amain() -> int:
             xknx_instance = listener.xknx
             if xknx_instance is None:
                 raise RuntimeError("listener.xknx is None after start() — cannot start writer")
-            writer = Writer(settings, writer_rules, xknx_instance, metrics)
+            writer = Writer(settings, writer_rules, mapping, xknx_instance, metrics)
             await writer.start()
         logger.info("bridge is up")
         await stop_event.wait()
