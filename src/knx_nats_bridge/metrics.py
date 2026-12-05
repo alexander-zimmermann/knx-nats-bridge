@@ -104,6 +104,14 @@ class Metrics:
             registry=self.registry,
         )
 
+        # Command path (NATS request -> KNX): one request, one reply, one count.
+        self.knx_commands = Counter(
+            "knx_commands_total",
+            "Write commands answered on the command subject (outcome: accepted | rejected)",
+            ["outcome"],
+            registry=self.registry,
+        )
+
         # Read-responder path (KNX -> KNX). GroupValueRead requests answered with
         # the writer's last-written value. outcome: ok | no_value (nothing cached
         # yet, e.g. right after restart) | error (DPT encode/bus failure).
