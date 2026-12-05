@@ -604,14 +604,11 @@ async def test_command_rejects_a_bad_payload(tmp_path: Path, data: bytes) -> Non
     assert xknx.telegrams.sent == []
 
 
-@pytest.mark.parametrize("ga", ["9/9/9", "3/2", "3/2/174/1"])
 @pytest.mark.asyncio
-async def test_command_rejects_an_address_the_catalog_does_not_know(
-    tmp_path: Path, ga: str
-) -> None:
+async def test_command_rejects_an_address_the_catalog_does_not_know(tmp_path: Path) -> None:
     writer, xknx, _ = _writer([], _catalog(tmp_path))
 
-    reply = await _command(writer, ga, {"value": 21.5, "dpt": "9.001"})
+    reply = await _command(writer, "9/9/9", {"value": 21.5, "dpt": "9.001"})
 
     assert reply == {"outcome": "rejected", "reason": "unknown_ga"}
     assert xknx.telegrams.sent == []

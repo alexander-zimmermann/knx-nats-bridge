@@ -272,9 +272,12 @@ first check that fails:
   and touches neither the last-written cache nor the deadband. It shares only
   the telegram queue and `KNX_RATE_LIMIT`.
 - **The switch is the NATS permission.** The bridge subscribes
-  `<prefix>.command.>` on core NATS, without a queue group; without the
+  `<prefix>.command.*.*.*` on core NATS, without a queue group; without the
   subscribe permission no command arrives. A rule subject under
   `<prefix>.command.` is refused at load time like any subject under the prefix.
+- **Three tokens everywhere.** Grant the requester publish on
+  `<prefix>.command.*.*.*`, not `<prefix>.command.>`: a subject with another
+  address shape, such as `knx.command.3.2`, then cannot be sent at all.
 - **Keep the subject out of JetStream.** A stream that captures it answers the
   request with its publish ack before the bridge does, and replays nothing
   useful: a command sent while the bridge is down gets "no responders".
@@ -301,7 +304,8 @@ nats stream add KNX \
   --defaults
 ```
 
-`knx.*.*.*` rather than `knx.>` keeps the command subject out of the stream.
+`knx.*.*.*` rather than `knx.>` keeps the command subject (five tokens) out of
+the stream.
 Retention and storage size depend on your consumer patterns.
 
 ## Metrics

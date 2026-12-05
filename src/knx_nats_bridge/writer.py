@@ -100,8 +100,9 @@ class Writer:
             logger.info("writer subscribed: %s", subject)
 
         # Core subscription without a queue group: a command is a request this
-        # one bridge answers. The subscribe permission is the switch.
-        command_subject = self._command_prefix + ">"
+        # one bridge answers. The subscribe permission is the switch. Three
+        # tokens, like the telegram subjects: no other address shape arrives.
+        command_subject = self._command_prefix + "*.*.*"
         self._subs.append(await self._nc.subscribe(command_subject, cb=self._on_command))
         logger.info("writer subscribed: %s", command_subject)
 
