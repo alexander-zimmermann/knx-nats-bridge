@@ -108,9 +108,10 @@ at startup.
   writable: false
 ```
 
-The bridge itself only uses `name` and `dpt`; the optional fields are
-imported into TSDB's `ga_catalog` table, where lares-mcp-bridge filters by
-`room` and `function`.
+The bridge itself uses `name`, `dpt` and, for a write command, `writable`.
+`knx-nats-bridge-import-catalog` imports every field into TSDB's
+`ga_catalog` table, which needs a column for each; lares-mcp-bridge filters
+there by `room` and `function` and reads `writable`.
 
 ### `space_path`
 
