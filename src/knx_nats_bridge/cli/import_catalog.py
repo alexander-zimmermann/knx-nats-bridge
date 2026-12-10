@@ -32,8 +32,9 @@ logger = logging.getLogger(__name__)
 
 # `space_path` is TEXT[]; psycopg sends a Python list as an array.
 _UPSERT_SQL = """
-INSERT INTO ga_catalog (ga, name, room, space_path, function, description, dpt, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+INSERT INTO ga_catalog
+    (ga, name, room, space_path, function, description, dpt, writable, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
 ON CONFLICT (ga) DO UPDATE SET
     name        = EXCLUDED.name,
     room        = EXCLUDED.room,
@@ -41,6 +42,7 @@ ON CONFLICT (ga) DO UPDATE SET
     function    = EXCLUDED.function,
     description = EXCLUDED.description,
     dpt         = EXCLUDED.dpt,
+    writable    = EXCLUDED.writable,
     updated_at  = now()
 WHERE
     ga_catalog.name        IS DISTINCT FROM EXCLUDED.name OR
@@ -48,7 +50,8 @@ WHERE
     ga_catalog.space_path  IS DISTINCT FROM EXCLUDED.space_path OR
     ga_catalog.function    IS DISTINCT FROM EXCLUDED.function OR
     ga_catalog.description IS DISTINCT FROM EXCLUDED.description OR
-    ga_catalog.dpt         IS DISTINCT FROM EXCLUDED.dpt
+    ga_catalog.dpt         IS DISTINCT FROM EXCLUDED.dpt OR
+    ga_catalog.writable    IS DISTINCT FROM EXCLUDED.writable
 """
 
 
@@ -71,6 +74,10 @@ def _to_rows(catalog: dict[str, Any]) -> list[tuple[Any, ...]]:
         dpt = e.get("dpt")
         if not isinstance(name, str) or not isinstance(dpt, str):
             raise ValueError(f"entry for {ga!r} requires string 'name' and 'dpt'")
+        # Absent is not writable, as the bridge reads it; anything but a boolean is a broken catalog
+        writable = e.get("writable", False)
+        if not isinstance(writable, bool):
+            raise ValueError(f"entry for {ga!r}: 'writable' must be true or false")
         rows.append(
             (
                 ga,
@@ -80,6 +87,7 @@ def _to_rows(catalog: dict[str, Any]) -> list[tuple[Any, ...]]:
                 e.get("function"),
                 e.get("description"),
                 dpt,
+                writable,
             )
         )
     return rows

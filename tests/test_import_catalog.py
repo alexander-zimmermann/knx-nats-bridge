@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from knx_nats_bridge.cli.import_catalog import _dsn_from_env, _read_catalog, _to_rows
+from knx_nats_bridge.cli.import_catalog import (
+    _UPSERT_SQL,
+    _dsn_from_env,
+    _read_catalog,
+    _to_rows,
+)
 
 
 def _write_catalog(tmp: Path, contents: str) -> Path:
@@ -29,6 +34,7 @@ def test_to_rows_extracts_optional_metadata() -> None:
             "space_path": ["House", "1F", "Bedroom"],
             "function": "Lighting",
             "description": "Ceiling light",
+            "writable": True,
         },
         "0/2/0": {"name": "General.Scenes", "dpt": "17.001"},
     }
@@ -42,9 +48,29 @@ def test_to_rows_extracts_optional_metadata() -> None:
             "Lighting",
             "Ceiling light",
             "1.001",
+            True,
         ),
-        ("0/2/0", "General.Scenes", None, None, None, None, "17.001"),
+        ("0/2/0", "General.Scenes", None, None, None, None, "17.001", False),
     ]
+
+
+def test_to_rows_reads_an_absent_flag_as_not_writable() -> None:
+    catalog = {
+        "1/0/0": {"name": "A", "dpt": "1.001", "writable": True},
+        "1/0/1": {"name": "B", "dpt": "1.001", "writable": False},
+        "1/0/2": {"name": "C", "dpt": "1.001"},
+    }
+    assert [row[-1] for row in _to_rows(catalog)] == [True, False, False]
+
+
+def test_to_rows_rejects_a_flag_that_is_no_boolean() -> None:
+    with pytest.raises(ValueError, match="'writable' must be true or false"):
+        _to_rows({"1/0/0": {"name": "A", "dpt": "1.001", "writable": "true"}})
+
+
+def test_the_upsert_takes_one_value_per_column_of_a_row() -> None:
+    row = _to_rows({"1/0/0": {"name": "A", "dpt": "1.001"}})[0]
+    assert _UPSERT_SQL.count("%s") == len(row) == 8
 
 
 def test_to_rows_rejects_entry_without_name_or_dpt() -> None:
