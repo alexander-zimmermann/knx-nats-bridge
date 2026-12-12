@@ -29,7 +29,7 @@ from xknx.telegram.apci import GroupValueRead, GroupValueResponse, GroupValueWri
 from .config import Settings
 from .mapping import GroupAddressMapping
 from .metrics import Metrics
-from .writer_rules import WriterRule, WriterRules, extract_value
+from .writer_rules import WriterRule, WriterRules
 
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer("knx_nats_bridge")
@@ -169,7 +169,7 @@ class Writer:
     async def _apply(self, rule: WriterRule, payload: dict[str, Any]) -> str:
         """Apply one rule; returns "ok", "suppressed", or the error reason."""
         try:
-            raw_value = extract_value(payload, rule.payload_path)
+            raw_value = rule.value_from(payload)
         except (KeyError, ValueError) as exc:
             self._metrics.knx_write_errors.labels(reason="payload_path").inc()
             logger.warning(
@@ -385,7 +385,7 @@ class Writer:
             if not rule.seed_on_start:
                 continue
             try:
-                value = extract_value(payload, rule.payload_path)
+                value = rule.value_from(payload)
                 # Validate it encodes for this DPT; the responder encodes on demand.
                 _encode_for_dpt(value, rule.dpt)
             except Exception:

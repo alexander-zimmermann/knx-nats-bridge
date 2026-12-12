@@ -17,6 +17,7 @@
           "description":   { "type": "string" },
           "min_delta":     { "type": "number", "minimum": 0 },
           "min_delta_pct": { "type": "number", "minimum": 0 },
+          "scale":         { "type": "number", "exclusiveMinimum": 0 },
           "seed_on_start": { "type": "boolean" }
         },
         "required": ["subject", "ga", "dpt", "payload_path"],

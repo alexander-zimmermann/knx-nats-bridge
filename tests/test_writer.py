@@ -263,6 +263,41 @@ async def test_deadband_non_numeric_falls_back_to_equality() -> None:
 
 
 @pytest.mark.asyncio
+async def test_scale_multiplies_before_encoding() -> None:
+    writer, xknx, _ = _writer(
+        [WriterRule("ruuvi.OG.Bad.battery_voltage", "8/3/87", "9.020", "$", scale=1000)]
+    )
+    # A bare number is the whole payload, as ESPHome publishes it
+    await writer._on_message(FakeMsg("ruuvi.OG.Bad.battery_voltage", b"2.95"))  # type: ignore[arg-type]
+
+    [telegram] = xknx.telegrams.sent
+    assert isinstance(telegram.payload, GroupValueWrite)
+    assert DPT2ByteFloat.from_knx(telegram.payload.value) == pytest.approx(2950, abs=3)
+    assert writer._last_written == {"8/3/87": pytest.approx(2950)}
+
+
+@pytest.mark.asyncio
+async def test_scale_deadband_is_in_the_dpt_unit() -> None:
+    writer, xknx, metrics = _writer(
+        [WriterRule("ruuvi.OG.Bad.pressure", "8/3/86", "9.006", "$.v", scale=100, min_delta=50)]
+    )
+    # hPa in, Pa on the bus: +30 Pa suppressed, +100 Pa against the last sent written
+    await _feed(writer, "ruuvi.OG.Bad.pressure", 1013.0, 1013.3, 1014.0)
+    assert len(xknx.telegrams.sent) == 2
+    assert _suppressed(metrics, "ruuvi.OG.Bad.pressure", "8/3/86") == 1
+
+
+@pytest.mark.asyncio
+async def test_scale_on_a_non_number_is_a_payload_path_error() -> None:
+    writer, xknx, metrics = _writer(
+        [WriterRule("ruuvi.OG.Bad.pressure", "8/3/86", "9.006", "$.v", scale=100)]
+    )
+    await _feed(writer, "ruuvi.OG.Bad.pressure", "n/a")
+    assert xknx.telegrams.sent == []
+    assert metrics.knx_write_errors.labels(reason="payload_path")._value.get() == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_write_does_not_update_deadband_baseline() -> None:
     writer, xknx, metrics = _writer(
         [WriterRule("solaredge-1.powerflow", "15/4/0", "14.056", "$.v", min_delta=50)]
@@ -444,6 +479,20 @@ async def test_seed_populates_cache_without_bus_write() -> None:
     writer._on_read_request(_read("15/6/0"))
     [telegram] = xknx.telegrams.sent
     assert isinstance(telegram.payload, GroupValueResponse)
+
+
+@pytest.mark.asyncio
+async def test_seed_scales_the_cached_value() -> None:
+    writer, _, _ = _writer(
+        [WriterRule("ruuvi.OG.Bad.pressure", "8/3/86", "9.006", "$", scale=100, seed_on_start=True)]
+    )
+    writer._js = FakeJetStream(  # type: ignore[assignment]
+        last_by_subject={"ruuvi.OG.Bad.pressure": b"1013.25"}
+    )
+
+    await writer._seed_last_written()
+
+    assert writer._last_written == {"8/3/86": pytest.approx(101325)}
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,19 @@ class WriterRule:
     # whose value otherwise wouldn't arrive again until the next change (e.g.
     # warp.evse.state). Requires the subject to be JetStream-backed.
     seed_on_start: bool = False
+    # Factor from the payload's unit to the DPT's, e.g. 100 for hPa on DPT 9.006 (Pa).
+    # Applied before the deadband, so min_delta is in the DPT's unit.
+    scale: float | None = None
+
+    def value_from(self, payload: Any) -> Any:
+        """The value this rule writes: the field at payload_path, times scale when set."""
+        value = extract_value(payload, self.payload_path)
+        if self.scale is None:
+            return value
+        # A bool is an int in Python; scaling a flag is a mapping error, not 0 or 100.
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"scale needs a number at {self.payload_path}, got {value!r}")
+        return value * self.scale
 
 
 class WriterRules:
@@ -149,6 +162,7 @@ def _parse_file(
                 min_delta=raw.get("min_delta"),
                 min_delta_pct=raw.get("min_delta_pct"),
                 seed_on_start=raw.get("seed_on_start", False),
+                scale=raw.get("scale"),
             )
         )
     return rules

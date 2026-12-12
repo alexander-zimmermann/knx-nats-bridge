@@ -202,7 +202,16 @@ mappings:
     payload_path: "$.grid.power" # JSONPath into the message payload
     min_delta: 25 # optional: absolute deadband (value units)
     min_delta_pct: 2 # optional: relative deadband (% of last sent)
+  - subject: "ruuvi.OG.Badezimmer-Kinder.pressure" # bare number in hPa
+    ga: "8/3/86"
+    dpt: "9.006" # Pa
+    payload_path: "$" # the whole payload
+    scale: 100 # optional: factor from the payload's unit to the DPT's
 ```
+
+`scale` multiplies the value before the deadband and the encoding, so
+`min_delta` is in the DPT's unit. It must be above zero, and a value that is
+not a number counts as a `payload_path` error.
 
 Two **barriers** keep the shared TP1 bus from being overloaded:
 
