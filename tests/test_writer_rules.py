@@ -5,7 +5,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from knx_nats_bridge.writer_rules import WriterRules, extract_value
+from knx_nats_bridge.writer_rules import WriterRule, WriterRules, extract_value
 
 
 def _write(tmp_path: Path, body: str) -> Path:
@@ -126,6 +126,60 @@ def test_rejects_unknown_rule_key(tmp_path: Path) -> None:
     )
     with pytest.raises(jsonschema.ValidationError):
         WriterRules.load(path)
+
+
+def test_scale_parsed_and_defaults_none(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        """
+        mappings:
+          - subject: "ruuvi.OG.Bad.pressure"
+            ga: "8/3/86"
+            dpt: "9.006"
+            payload_path: "$"
+            scale: 100
+          - subject: "ruuvi.OG.Bad.temperature"
+            ga: "8/3/84"
+            dpt: "9.001"
+            payload_path: "$"
+        """,
+    )
+    by_ga = {r.ga: r for r in WriterRules.load(path)}
+    assert by_ga["8/3/86"].scale == 100
+    assert by_ga["8/3/84"].scale is None
+
+
+@pytest.mark.parametrize("scale", [0, -1])
+def test_rejects_scale_not_above_zero(tmp_path: Path, scale: int) -> None:
+    path = _write(
+        tmp_path,
+        f"""
+        mappings:
+          - subject: "x"
+            ga: "1/2/3"
+            dpt: "9.006"
+            payload_path: "$"
+            scale: {scale}
+        """,
+    )
+    with pytest.raises(jsonschema.ValidationError):
+        WriterRules.load(path)
+
+
+def test_value_from_scales_a_number() -> None:
+    rule = WriterRule("x", "1/2/3", "9.020", "$.v", scale=1000)
+    assert rule.value_from({"v": 2.5}) == 2500
+
+
+def test_value_from_without_scale_returns_the_field() -> None:
+    assert WriterRule("x", "1/2/3", "9.001", "$").value_from(21.5) == 21.5
+
+
+@pytest.mark.parametrize("value", [True, "on", None])
+def test_value_from_rejects_scaling_a_non_number(value: object) -> None:
+    rule = WriterRule("x", "1/2/3", "9.006", "$", scale=100)
+    with pytest.raises(ValueError, match="scale needs a number"):
+        rule.value_from(value)
 
 
 def test_rejects_negative_min_delta(tmp_path: Path) -> None:
