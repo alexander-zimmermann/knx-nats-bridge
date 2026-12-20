@@ -74,7 +74,7 @@ Footprint = Callable[..., Path]
 
 
 def _check(footprint: Footprint, *lines: str) -> Any:
-    spec = parse_device_spec(f"@{footprint(*lines)}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{footprint(*lines)}=KNX-NATS-Bridge#100")
     return spec, check_device(_project_data(), spec)
 
 
@@ -119,7 +119,7 @@ def test_cross_link_beside_the_correct_one_is_caught(footprint: Footprint) -> No
     """
     data = _project_data()
     data["group_addresses"]["0/0/251"]["communication_object_ids"] = ["co-t", "co-w"]
-    spec = parse_device_spec(f"@{footprint('0/0/251 transmit')}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{footprint('0/0/251 transmit')}=KNX-NATS-Bridge#100")
     report = check_device(data, spec)
 
     assert report.todo == []
@@ -131,7 +131,7 @@ def test_cross_link_beside_the_correct_one_is_caught(footprint: Footprint) -> No
 def test_both_direction_cannot_cross_link(footprint: Footprint) -> None:
     data = _project_data()
     data["group_addresses"]["0/0/251"]["communication_object_ids"] = ["co-t", "co-w"]
-    spec = parse_device_spec(f"@{footprint('0/0/251 both')}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{footprint('0/0/251 both')}=KNX-NATS-Bridge#100")
     report = check_device(data, spec)
 
     # Its collector carries both directions, so neither flag is forbidden.
@@ -158,7 +158,7 @@ def test_direction_per_line_not_per_device(footprint: Footprint) -> None:
 
 def test_footprint_without_direction_fails_naming_the_line(footprint: Footprint) -> None:
     ga_file = footprint("0/0/251 transmit", "4/2/60")
-    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge#100")
     with pytest.raises(SystemExit, match=rf"{ga_file}:2:"):
         check_device(_project_data(), spec)
 
@@ -174,7 +174,7 @@ def test_findings_only_what_is_wrong(footprint: Footprint) -> None:
 
 
 def test_unimported_device_is_reported(footprint: Footprint) -> None:
-    spec = parse_device_spec(f"@{footprint('1/1/1 both')}=Ghost", 100)
+    spec = parse_device_spec(f"@{footprint('1/1/1 both')}=Ghost#100")
     report = check_device(_project_data(), spec)
     assert report.device_found is False
     assert not report.clean
@@ -192,7 +192,7 @@ def test_misplaced_link_is_reported(footprint: Footprint) -> None:
         "communication_object_ids": ["co-t"],
     }
     ga_file = footprint("0/0/251 transmit", "0/0/253 transmit")
-    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge#100")
     report = check_device(data, spec)
 
     assert report.misflagged == [] and report.cross_linked == []
@@ -213,7 +213,7 @@ def test_older_installed_version_is_checked_by_object_name(footprint: Footprint)
         "communication_object_ids": ["co-t"],
     }
     ga_file = footprint("0/0/251 transmit", "0/0/253 transmit", "4/2/60 write")
-    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge#100")
     # Generated: 1 = hg0 1.001 sendet, 2 = hg0 1.017 sendet, 3 = hg4 1.001
     # empfängt. Installed without the 1.017 object, under other numbers.
     installed = {1: "hg0-dpt1.001-transmit", 3: "hg4-dpt1.001-write"}

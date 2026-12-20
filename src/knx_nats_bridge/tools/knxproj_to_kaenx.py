@@ -51,7 +51,7 @@ import re
 import sys
 import uuid
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -300,12 +300,14 @@ _DIRECTIONS = {
 
 @dataclass(frozen=True)
 class DeviceSpec:
-    """One ``--device SOURCE=NAME`` argument, parsed.
+    """One ``--device SOURCE=NAME#NUMBER`` argument, parsed.
 
     ``source`` is either a pattern selecting ETS device(s) or, prefixed
     with ``@``, the footprint file listing the group addresses with
     their direction — for a device whose true footprint lives in
-    configuration rather than in the ETS project.
+    configuration rather than in the ETS project. ``app_number`` is the
+    product's application number: ETS knows the device by it, so it is
+    fixed per product and never follows the argument's position.
     """
 
     source: str
@@ -383,12 +385,32 @@ class DeviceReport:
     lost: list[tuple[int, str, int]] = field(default_factory=list)
 
 
-def parse_device_spec(raw: str, app_number: int) -> DeviceSpec:
-    """``SOURCE=NAME`` -> DeviceSpec."""
-    source, sep, name = raw.partition("=")
-    if not sep or not source.strip() or not name.strip():
-        raise SystemExit(f"invalid --device {raw!r}: expected SOURCE=NAME")
+# Kaenx-Creator's OpenKNX mode puts the number into the byte after the OpenKnxId (A-AF64).
+_MAX_APP_NUMBER = 0xFF
+
+
+def parse_device_spec(raw: str) -> DeviceSpec:
+    """``SOURCE=NAME#NUMBER`` -> DeviceSpec."""
+    source, sep, rest = raw.partition("=")
+    name, hash_sep, number = rest.rpartition("#")
+    if not (sep and hash_sep and source.strip() and name.strip() and number.isdigit()):
+        raise SystemExit(f"invalid --device {raw!r}: expected SOURCE=NAME#NUMBER")
+    app_number = int(number)
+    if app_number > _MAX_APP_NUMBER:
+        raise SystemExit(
+            f"invalid --device {raw!r}: the application number goes up to {_MAX_APP_NUMBER}"
+        )
     return DeviceSpec(source=source.strip(), name=name.strip(), app_number=app_number)
+
+
+def parse_device_specs(raws: Sequence[str]) -> list[DeviceSpec]:
+    """Every ``--device``, each with its own application number."""
+    specs = [parse_device_spec(raw) for raw in raws]
+    numbers = [spec.app_number for spec in specs]
+    twice = sorted({number for number in numbers if numbers.count(number) > 1})
+    if twice:
+        raise SystemExit(f"--device: application number used twice: {twice}")
+    return specs
 
 
 def read_footprint(text: str, origin: str) -> dict[str, str]:
@@ -1011,7 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
         "--device",
         action="append",
         required=True,
-        metavar="SOURCE=NAME",
+        metavar="SOURCE=NAME#NUMBER",
         help=(
             "Device to generate: SOURCE, prefixed with @, names the footprint "
             "file — one '<address> <direction>' per line, the address as M/C/S "
@@ -1022,8 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
             "against name, manufacturer and hardware name, or by individual "
             "address (1.1.240), the direction then being what the linked "
             "objects' flags say. NAME names the generated product. Repeatable; "
-            "the application number is 100 plus the argument's position, so "
-            "keep the order stable."
+            "NUMBER is the product's application number (0-255): ETS knows the "
+            "device by it, so it stays the same for good and no two devices share one."
         ),
     )
     parser.add_argument(
@@ -1061,7 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    specs = [parse_device_spec(raw, 100 + i) for i, raw in enumerate(args.device)]
+    specs = parse_device_specs(args.device)
     if len({s.slug for s in specs}) != len(specs):
         raise SystemExit("--device names collide after slugging; rename one")
 

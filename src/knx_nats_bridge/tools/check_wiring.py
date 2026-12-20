@@ -64,7 +64,7 @@ from knx_nats_bridge.tools.knxproj_to_kaenx import (
     _ga_sort_key,
     build_collectors,
     installed_objects,
-    parse_device_spec,
+    parse_device_specs,
 )
 from knx_nats_bridge.tools.knxproj_to_yaml import _load_project, add_password_argument
 
@@ -279,13 +279,13 @@ def main(argv: list[str] | None = None) -> int:
         "--device",
         action="append",
         required=True,
-        metavar="@FILE=NAME",
+        metavar="@FILE=NAME#NUMBER",
         help=(
             "Device to check, exactly as given to knxproj-to-kaenx: @FILE is "
             "the footprint (one '<address> <direction>' per line, the address "
             "as M/C/S or NATS subject, the direction transmit, write or both), "
             "NAME the generated product name (matched in ETS via its order "
-            "number). Repeatable."
+            "number), NUMBER its application number. Repeatable."
         ),
     )
     parser.add_argument(
@@ -306,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    specs = [parse_device_spec(raw, 100 + i) for i, raw in enumerate(args.device)]
+    specs = parse_device_specs(args.device)
     for spec in specs:
         if not spec.source.startswith("@"):
             raise SystemExit(f"--device {spec.name}: the check needs a @file footprint source")
