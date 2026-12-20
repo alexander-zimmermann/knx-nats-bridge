@@ -12,6 +12,7 @@ from knx_nats_bridge.tools.knxproj_to_kaenx import (
     build_device_model,
     device_group_addresses,
     parse_device_spec,
+    parse_device_specs,
     read_footprint,
     wiring_worksheet,
 )
@@ -143,19 +144,50 @@ def _project_data() -> dict[str, Any]:
 
 
 def test_parse_device_spec() -> None:
-    spec = parse_device_spec("Bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("Bridge placeholder=KNX-NATS-Bridge#100")
     assert spec.source == "Bridge placeholder"
     assert spec.name == "KNX-NATS-Bridge"
     assert spec.app_number == 100
     assert spec.slug == "KNX-NATS-BRIDGE"
 
-    assert parse_device_spec("b=Basalte Core S4", 101).slug == "BASALTE-CORE-S4"
+    assert parse_device_spec("b=Basalte Core S4#101").slug == "BASALTE-CORE-S4"
 
 
-@pytest.mark.parametrize("raw", ["no-equals", "p=", "=name", " = "])
+def test_parse_device_specs_keeps_each_number_whatever_the_order() -> None:
+    # Dropping a device from the list must not move the others onto its number.
+    specs = parse_device_specs(["a=KNX-NATS-Bridge#100", "b=Telenot#103"])
+    assert [(s.name, s.app_number) for s in specs] == [("KNX-NATS-Bridge", 100), ("Telenot", 103)]
+
+
+def test_parse_device_specs_rejects_a_number_used_twice() -> None:
+    with pytest.raises(SystemExit, match="103"):
+        parse_device_specs(["a=Node-Red#103", "b=Telenot#103"])
+
+
+def test_parse_device_spec_keeps_a_hash_in_the_name() -> None:
+    spec = parse_device_spec("b=Basalte #2#105")
+    assert (spec.name, spec.app_number) == ("Basalte #2", 105)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "no-equals#100",
+        "p=#100",
+        "=name#100",
+        " = #100",
+        # The application number is part of the spec, never derived from the position.
+        "p=name",
+        "p=name#",
+        "p=name#abc",
+        "p=name#-1",
+        # Kaenx-Creator's OpenKNX mode puts it into one byte after the OpenKnxId.
+        "p=name#256",
+    ],
+)
 def test_parse_device_spec_rejects(raw: str) -> None:
     with pytest.raises(SystemExit):
-        parse_device_spec(raw, 100)
+        parse_device_spec(raw)
 
 
 def test_read_footprint_accepts_addresses_and_subjects() -> None:
@@ -212,7 +244,7 @@ def test_device_group_addresses_matches_by_individual_address() -> None:
 
 
 def _build(project_data: dict[str, Any] | None = None) -> Any:
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     return build_device_model(_template(), spec, project_data or _project_data())
 
 
@@ -276,7 +308,7 @@ def test_pattern_source_skips_objects_without_a_direction() -> None:
 
 def test_both_direction_collectors(footprint: Callable[..., Path]) -> None:
     ga_file = footprint("0/2/10 both", "4/2/60 both", "0/3/2 both")
-    spec = parse_device_spec(f"@{ga_file}=Basalte Core S4", 101)
+    spec = parse_device_spec(f"@{ga_file}=Basalte Core S4#101")
     model, report = build_device_model(_template(), spec, _project_data())
     objects = model["Application"]["ComObjects"]
     assert [o["Name"] for o in objects] == [
@@ -306,7 +338,7 @@ def test_footprint_direction_drives_the_collector(
     """The same address lands on the sending, the receiving or the
     two-way collector purely by the direction on its line — the flags
     of whatever ETS device carries it today play no part."""
-    spec = parse_device_spec(f"@{footprint(f'0/2/10 {direction}')}=Telenot", 103)
+    spec = parse_device_spec(f"@{footprint(f'0/2/10 {direction}')}=Telenot#103")
     model, report = build_device_model(_template(), spec, _project_data())
     (obj,) = model["Application"]["ComObjects"]
     assert obj["Name"] == f"hg0-dpt9.001-{direction}"
@@ -321,7 +353,7 @@ def test_mixed_directions_order_sending_two_way_receiving(footprint: Callable[..
     data = _project_data()
     data["group_addresses"]["0/1/40"]["dpt"] = {"main": 9, "sub": 1}
     data["group_addresses"]["0/3/2"]["dpt"] = {"main": 9, "sub": 1}
-    spec = parse_device_spec(f"@{ga_file}=Telenot", 103)
+    spec = parse_device_spec(f"@{ga_file}=Telenot#103")
     _, report = build_device_model(_template(), spec, data)
     assert [(c.number, c.key) for c in report.collectors] == [
         (1, "hg0-dpt9.001-transmit"),
@@ -333,7 +365,7 @@ def test_mixed_directions_order_sending_two_way_receiving(footprint: Callable[..
 
 def test_footprint_without_direction_names_file_and_line(footprint: Callable[..., Path]) -> None:
     ga_file = footprint("0/2/10 transmit", "4/2/60")
-    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge#100")
     with pytest.raises(SystemExit, match=rf"{ga_file}:2:"):
         build_device_model(_template(), spec, _project_data())
 
@@ -374,7 +406,7 @@ def test_catalog_keeps_numbered_sections_only() -> None:
 
 
 def test_catalog_section_rename() -> None:
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     model, _ = build_device_model(_template(), spec, _project_data(), catalog_section="Steinroth")
     section = model["Catalog"][0]["Items"][0]
     assert section["Name"] == section["Number"] == "Steinroth"
@@ -390,7 +422,7 @@ def test_app_version_bumps_above_imported() -> None:
         "order_number": "KNX-NATS-BRIDGE",
         "application": "M-00FA_A-AF66-11-0000",
     }
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     model, report = build_device_model(_template(), spec, data)
     assert model["Application"]["Number"] == 0x12
     assert report.app_version == 0x12
@@ -408,7 +440,7 @@ def test_first_version_replaces_nothing() -> None:
 
 
 def test_unknown_pattern_lists_devices() -> None:
-    spec = parse_device_spec("nonexistent=Ghost", 100)
+    spec = parse_device_spec("nonexistent=Ghost#100")
     with pytest.raises(SystemExit, match="Switch Actuator"):
         build_device_model(_template(), spec, _project_data())
 
@@ -416,7 +448,7 @@ def test_unknown_pattern_lists_devices() -> None:
 def test_file_source_builds_from_listed_addresses(footprint: Callable[..., Path]) -> None:
     # Mixed spellings: a NATS subject and plain addresses on one footprint.
     ga_file = footprint("knx.0.1.40 transmit", "4/2/60 write", "9/9/9 transmit")
-    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec(f"@{ga_file}=KNX-NATS-Bridge#100")
     model, report = build_device_model(_template(), spec, _project_data())
 
     objects = model["Application"]["ComObjects"]
@@ -430,13 +462,13 @@ def test_file_source_builds_from_listed_addresses(footprint: Callable[..., Path]
 
 def test_file_source_rejects_empty_list(footprint: Callable[..., Path]) -> None:
     ga_file = footprint("# nothing")
-    spec = parse_device_spec(f"@{ga_file}=Ghost", 100)
+    spec = parse_device_spec(f"@{ga_file}=Ghost#100")
     with pytest.raises(SystemExit, match="lists no group addresses"):
         build_device_model(_template(), spec, _project_data())
 
 
 def test_wiring_worksheet_lists_addresses_per_collector() -> None:
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     _, report = _build()
     sheet = wiring_worksheet(spec, report)
     assert "## Objekt 2: Zentral · 9.001 · sendet (1 GAs)" in sheet
@@ -467,7 +499,7 @@ def test_parse_collector_key_accepts_both_spellings() -> None:
 def _build_against(installed: dict[int, str] | None) -> Any:
     from knx_nats_bridge.tools.knxproj_to_kaenx import DeviceReport, build_collectors
 
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     report = DeviceReport()
     collectors = build_collectors(spec, _project_data(), report, installed)
     return collectors, report
@@ -499,7 +531,7 @@ def test_without_an_installed_device_nothing_is_new() -> None:
 def test_wiring_worksheet_maps_old_numbers() -> None:
     from knx_nats_bridge.tools.knxproj_to_kaenx import DeviceReport, build_collectors
 
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     report = DeviceReport()
     installed = {1: "hg4-dpt1.001-write", 2: "hg0-dpt9.001-transmit", 3: "hg2-dpt1-both"}
     build_collectors(spec, _project_data(), report, installed)
@@ -531,7 +563,7 @@ def test_version_bumps_only_on_change() -> None:
         "order_number": "KNX-NATS-BRIDGE",
         "application": "M-00FA_A-AF66-11-0000",
     }
-    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge", 100)
+    spec = parse_device_spec("bridge placeholder=KNX-NATS-Bridge#100")
     # Installed at V 1.1 with exactly the objects the configuration
     # produces: nothing to publish, the version stays.
     installed = {1: "hg0-dpt9.xxx-transmit", 2: "hg0-dpt9.001-transmit", 3: "hg4-dpt1.001-write"}
